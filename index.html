@@ -1,0 +1,824 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#ffd6e4">
+<title>Il gioco di Lolo — Il cannone del circo</title>
+<style>
+  html, body {
+    margin: 0; height: 100%; overflow: hidden; background: #ffe8f0;
+    touch-action: none; overscroll-behavior: none;
+    -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent;
+    font-family: "Comic Sans MS", "Chalkboard SE", "Baloo 2", system-ui, sans-serif;
+  }
+  canvas#game { display: block; width: 100vw; height: 100vh; touch-action: none; }
+  .hud { position: fixed; z-index: 5; top: max(10px, env(safe-area-inset-top)); right: max(10px, env(safe-area-inset-right)); display: flex; gap: 10px; }
+  .hud button { width: 52px; height: 52px; border-radius: 50%; border: none; background: rgba(255,255,255,.75); font-size: 26px; cursor: pointer; box-shadow: 0 3px 0 rgba(0,0,0,.08); }
+  .hud button:focus-visible, #play:focus-visible { outline: 4px solid #6a7bd1; outline-offset: 3px; }
+  #start { position: fixed; inset: 0; z-index: 10; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3vh; background: rgba(255,255,255,.5); transition: opacity .4s; }
+  #start.hide { opacity: 0; pointer-events: none; }
+  #start h1 { margin: 0; text-align: center; font-size: min(9vw, 10vh); color: #ff8fb1; text-shadow: 0 .05em 0 #fff, 0 .1em 0 rgba(0,0,0,.08); }
+  #start p { margin: 0; font-size: min(5vw, 5vh); color: #6a7bd1; }
+  #play { width: min(28vw, 28vh); height: min(28vw, 28vh); border-radius: 50%; border: none; background: #8fe3b0; color: #fff; font-size: min(12vw, 12vh); cursor: pointer; box-shadow: 0 1.2vh 0 #5fc48a; animation: pulse 1.6s ease-in-out infinite; }
+  @keyframes pulse { 50% { transform: scale(1.08); } }
+  @media (prefers-reduced-motion: reduce) { #play { animation: none; } }
+</style>
+</head>
+<body>
+<canvas id="game" role="img" aria-label="Gioco: tieni premuto dove vuoi colpire, più tieni premuto più il colpo è forte, lascia e il cannone spara. Butta giù tutte le lattine!"></canvas>
+
+<div class="hud">
+  <button id="btnSpeed" aria-label="Velocità: lenta">🐢</button>
+  <button id="btnMute" aria-label="Spegni l'audio">🔊</button>
+  <button id="btnFull" aria-label="Schermo intero">⛶</button>
+</div>
+
+<div id="start">
+  <h1>Il cannone di Lolo</h1>
+  <p>Tieni premuto e lascia! 💥</p>
+  <p style="font-size:clamp(16px,2.3vw,24px);opacity:.75;margin:.3em 0 .7em">👶 2–4 anni</p>
+  <button id="play" aria-label="Gioca">▶</button>
+</div>
+
+<script>
+'use strict';
+/* =========================================================
+   Il gioco di Lolo — Il cannone del circo
+   Il cannone è "nelle nostre mani": spara dritto davanti.
+   Tieni premuto sul punto da colpire: più a lungo tieni, più
+   il colpo è forte. Ma la forza non è sempre meglio:
+     morbido  → la lattina spinge le vicine (cadono in parecchie)
+     medio    → di solito il migliore (cade un bel pezzo)
+     fortissimo → buca la figura: una lattina vola lontanissimo
+   Le figure (casa, elefante, palla, aereo…) sono fatte di lattine,
+   birilli, cubi o barattoli: se si spezza il "piede", cade il resto.
+   Pochi tiri = 3 stelle. Niente "hai perso".
+   ========================================================= */
+
+const cv = document.getElementById('game');
+const ctx = cv.getContext('2d');
+
+// ---------- helpers ----------
+const rand = (a, b) => a + Math.random() * (b - a);
+const pick = a => a[Math.floor(Math.random() * a.length)];
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+function shuffle(a) { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
+function easeOutBack(x) { const c1 = 1.70158, c3 = c1 + 1; return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2); }
+function rr(c, x, y, w, h, r) { r = Math.max(0, Math.min(r, w / 2, h / 2)); c.beginPath(); c.moveTo(x + r, y); c.arcTo(x + w, y, x + w, y + h, r); c.arcTo(x + w, y + h, x, y + h, r); c.arcTo(x, y + h, x, y, r); c.arcTo(x, y, x + w, y, r); c.closePath(); }
+function ell(c, x, y, rx, ry, rot) { c.beginPath(); c.ellipse(x, y, Math.max(.1, rx), Math.max(.1, ry), rot || 0, 0, Math.PI * 2); }
+function circ(c, x, y, r) { c.beginPath(); c.arc(x, y, Math.max(.1, r), 0, Math.PI * 2); }
+function starPath(c, x, y, r, rot) { c.beginPath(); for (let i = 0; i < 10; i++) { const a = rot + i * Math.PI / 5 - Math.PI / 2, rad = i % 2 ? r * .48 : r; i ? c.lineTo(x + Math.cos(a) * rad, y + Math.sin(a) * rad) : c.moveTo(x + Math.cos(a) * rad, y + Math.sin(a) * rad); } c.closePath(); }
+const INK = '#4a3a55';
+const RAINBOW = ['#ffadad', '#ffd6a5', '#fdffb6', '#caffbf', '#9bf6ff', '#a0c4ff', '#bdb2ff'];
+const CONFETTI = ['#ff8fb1', '#ffd34d', '#9fd3ff', '#9fe6bf', '#c9a7f5', '#ffb35a'];
+
+// ---------- velocità (stessa scelta degli altri giochi) ----------
+// 🐢 = la carica è più lenta e il colpo "trova" la lattina più vicina · 🐇 = si colpisce esattamente dove si tocca
+const SPEEDS = {
+  lento:   { icon: '🐢', label: 'Lento e facile', fill: 1.6, snap: 1.6 },
+  normale: { icon: '🐇', label: 'Normale',        fill: 1.15, snap: .62 },
+};
+const SPEED_ORDER = ['lento', 'normale'];
+let speedKey = 'lento';
+try { const s = localStorage.getItem('lolo-speed'); if (SPEEDS[s]) speedKey = s; } catch (e) {}
+const SPD = () => SPEEDS[speedKey];
+
+// =========================================================
+//  AUDIO — tutto generato nel codice
+// =========================================================
+let ac = null, master = null, noiseBuf = null, muted = false;
+function initAudio() {
+  if (ac) { if (ac.state === 'suspended') ac.resume(); return; }
+  const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return;
+  ac = new AC();
+  const comp = ac.createDynamicsCompressor(); master = ac.createGain(); master.gain.value = .7;
+  master.connect(comp); comp.connect(ac.destination);
+  noiseBuf = ac.createBuffer(1, ac.sampleRate, ac.sampleRate);
+  const d = noiseBuf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+}
+const canPlay = () => ac && !muted;
+function env(g, t0, a, d, vol) { g.gain.setValueAtTime(.0001, t0); g.gain.exponentialRampToValueAtTime(Math.max(.0002, vol), t0 + a); g.gain.exponentialRampToValueAtTime(.0001, t0 + a + d); }
+function tone(f0, f1, dur, type, vol, delay) {
+  if (!canPlay()) return;
+  const t0 = ac.currentTime + (delay || 0), o = ac.createOscillator(), g = ac.createGain();
+  o.type = type || 'sine'; o.frequency.setValueAtTime(f0, t0); o.frequency.exponentialRampToValueAtTime(Math.max(20, f1), t0 + dur);
+  env(g, t0, .01, dur, vol || .2); o.connect(g); g.connect(master); o.start(t0); o.stop(t0 + dur + .05);
+}
+function noise(dur, f0, f1, vol, type, delay) {
+  if (!canPlay()) return;
+  const t0 = ac.currentTime + (delay || 0), s = ac.createBufferSource(); s.buffer = noiseBuf;
+  const f = ac.createBiquadFilter(); f.type = type || 'bandpass'; f.Q.value = 1.2; f.frequency.setValueAtTime(f0, t0); f.frequency.exponentialRampToValueAtTime(Math.max(30, f1), t0 + dur);
+  const g = ac.createGain(); env(g, t0, .02, dur, vol); s.connect(f); f.connect(g); g.connect(master); s.start(t0); s.stop(t0 + dur + .05);
+}
+let lastHitSnd = 0;
+const sfx = {
+  charge(p) { tone(300 + p * 700, 320 + p * 720, .05, 'triangle', .045); },            // la miccia che si carica
+  boom(p) { noise(.45 + p * .3, 1800, 120, .35 + p * .15, 'lowpass'); tone(160, 45, .35, 'sine', .4); tone(700, 300, .12, 'triangle', .08, .02); },
+  pop() { tone(500, 900, .08, 'sine', .14); },
+  whoosh() { noise(.5, 600, 3000, .1); },
+  confetti() { for (let i = 0; i < 6; i++) tone(1200 + Math.random() * 900, 1500 + Math.random() * 900, .05, 'sine', .05, i * .05); },
+  // un suono per materiale quando sbattono (limitati, così il caos non diventa rumore)
+  hit(mat, vol) {
+    const now = ac ? ac.currentTime : 0; if (now - lastHitSnd < .045) return; lastHitSnd = now;
+    vol = clamp(vol, .02, .2);
+    if (mat === 'lattine') { tone(900 + Math.random() * 300, 700, .14, 'triangle', vol * .8); tone(1900 + Math.random() * 400, 1600, .1, 'sine', vol * .5); }
+    else if (mat === 'birilli') { tone(520 + Math.random() * 120, 330, .1, 'triangle', vol); noise(.05, 2000, 900, vol * .4); }
+    else if (mat === 'cubi') { tone(300 + Math.random() * 80, 220, .08, 'square', vol * .45); noise(.06, 1500, 700, vol * .6); }
+    else { tone(2100 + Math.random() * 500, 2000, .12, 'sine', vol * .7); tone(2900, 2800, .08, 'sine', vol * .3, .02); } // barattoli di vetro
+  },
+  giggle(p) { for (let i = 0; i < 4; i++) tone(p + i * 40, p - 60, .07, 'sine', .07, i * .09); },
+  fanfare() { [523, 659, 784, 1047].forEach((f, i) => tone(f, f, i === 3 ? .5 : .14, 'triangle', .18, i * .12)); },
+  star(i) { tone(988 + i * 200, 988 + i * 200, .18, 'sine', .12); tone(1480 + i * 200, 1480 + i * 200, .2, 'sine', .07, .06); },
+};
+
+// ---------- voce: solo 'Bravo Lolo!', 'Bravissimo Lolo!', 'Wow!' (come negli altri giochi) ----------
+const VOICE_CLIPS = {}; // es. { 'Bravo Lolo!': 'bravo-lolo.mp3' } → registrazione di papà/mamma
+const clipCache = {};
+let voiceIt = null, voiceEs = null, voiceEn = null;
+function pickVoices() {
+  if (!('speechSynthesis' in window)) return;
+  const all = speechSynthesis.getVoices();
+  const best = re => { const vs = all.filter(v => re.test(v.lang)); const sc = v => (/natural|neural|enhanced|premium/i.test(v.name) ? 8 : 0) + (/google/i.test(v.name) ? 4 : 0) + (v.localService ? 1 : 0); return vs.sort((a, b) => sc(b) - sc(a))[0] || null; };
+  voiceIt = best(/^it([-_]|$)/i); voiceEs = best(/^es([-_]|$)/i); voiceEn = best(/^en([-_]|$)/i);
+}
+if ('speechSynthesis' in window) { pickVoices(); if (speechSynthesis.addEventListener) speechSynthesis.addEventListener('voiceschanged', pickVoices); }
+function speak(text) {
+  if (muted) return;
+  const src = VOICE_CLIPS[text];
+  if (src) { try { const a = clipCache[text] || (clipCache[text] = new Audio(src)); a.currentTime = 0; const p = a.play(); if (p && p.catch) p.catch(() => {}); } catch (e) {} return; }
+  if (!('speechSynthesis' in window)) return;
+  if (!voiceIt && !voiceEs && !voiceEn) pickVoices();
+  const isWow = text === 'Wow!', v = voiceIt || voiceEs || (isWow ? voiceEn : null);
+  if (!v) return;
+  const say = isWow ? (v === voiceEn ? 'Wooow!' : 'Uaau!') : text;
+  try { const u = new SpeechSynthesisUtterance(say); u.voice = v; u.lang = v.lang; u.rate = isWow ? .7 : .9; u.pitch = 1; speechSynthesis.cancel(); speechSynthesis.speak(u); } catch (e) {}
+}
+
+// =========================================================
+//  FIGURE — disegni fatti di lattine, generati da forme semplici
+//  Ogni figura è una forma nel quadrato 0..1 (y verso il basso, 1 = tavolo):
+//    in(x, y)   → la casella fa parte della figura?
+//    fill(x, y) → è una parte "piena" (porta, finestre, occhio, ruote…)?
+//  Le lattine vanno sul contorno ('#') e sulle parti piene ('o'); dentro resta vuoto.
+//  Ciò che non tocca il tavolo (anche passando in diagonale) viene tolto: per questo
+//  le cose "in aria" (aereo, palla, pesce) hanno un piedistallo.
+// =========================================================
+const sq = v => v * v;
+const inC = (x, y, cx, cy, r) => sq(x - cx) + sq(y - cy) <= r * r;
+const inE = (x, y, cx, cy, rx, ry) => sq((x - cx) / rx) + sq((y - cy) / ry) <= 1;
+const inR = (x, y, x0, y0, x1, y1) => x >= x0 && x <= x1 && y >= y0 && y <= y1;
+function inP(x, y, pts) { let ins = false; for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) { const [xi, yi] = pts[i], [xj, yj] = pts[j]; if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) ins = !ins; } return ins; }
+const inHeart = (x, y, cx, cy, s) => { const u = (x - cx) / s, v = -(y - cy) / s; return Math.pow(u * u + v * v - 1, 3) - u * u * v * v * v <= 0; };
+const stand = (x, y) => inR(x, y, .44, .55, .56, 1) || inR(x, y, .33, .92, .67, 1); // piedistallo
+const FIGURES = [
+  { name: 'la casa', emoji: '🏠', c0: 15, r0: 15,
+    in: (x, y) => inR(x, y, .14, .46, .86, 1) || inP(x, y, [[.03, .5], [.5, .04], [.97, .5]]) || inR(x, y, .66, .1, .78, .36),
+    fill: (x, y) => inR(x, y, .42, .66, .58, 1) || inR(x, y, .2, .56, .34, .72) || inR(x, y, .66, .56, .8, .72) || inC(x, y, .5, .33, .06) },
+  { name: "l'elefante", emoji: '🐘', c0: 15, r0: 15,
+    in: (x, y) => inE(x, y, .62, .52, .32, .22) || inC(x, y, .28, .42, .2) || inP(x, y, [[.1, .45], [.2, .5], [.16, .9], [.22, 1], [.06, 1], [.07, .7]]) || inR(x, y, .4, .64, .5, 1) || inR(x, y, .74, .64, .84, 1) || inP(x, y, [[.92, .45], [.97, .47], [.99, .66], [.95, .66]]),
+    fill: (x, y) => inE(x, y, .37, .43, .12, .17) || inC(x, y, .2, .36, .04) },
+  { name: 'la palla', emoji: '⚽', c0: 15, r0: 15,
+    in: (x, y) => inC(x, y, .5, .42, .4) || stand(x, y),
+    fill: (x, y) => Math.abs(y - .42) < .06 || inC(x, y, .5, .42, .12) || inR(x, y, .45, .8, .55, 1) },
+  { name: "l'aereo", emoji: '✈️', c0: 15, r0: 15,
+    in: (x, y) => inE(x, y, .5, .38, .46, .12) || inP(x, y, [[.38, .38], [.58, .38], [.46, .72], [.34, .72]]) || inP(x, y, [[.04, .4], [.16, .4], [.1, .08], [.03, .08]]) || stand(x, y),
+    fill: (x, y) => (Math.abs(y - .35) < .05 && x > .5 && x < .86 && Math.floor(x * 20) % 2 === 0) || inP(x, y, [[.4, .44], [.54, .44], [.46, .66], [.38, .66]]) },
+  { name: "l'albero", emoji: '🌳', c0: 15, r0: 15,
+    in: (x, y) => inC(x, y, .5, .3, .27) || inC(x, y, .28, .44, .19) || inC(x, y, .72, .44, .19) || inR(x, y, .42, .58, .58, 1),
+    fill: (x, y) => inR(x, y, .42, .62, .58, 1) || inC(x, y, .36, .3, .05) || inC(x, y, .62, .22, .05) || inC(x, y, .7, .46, .05) || inC(x, y, .3, .5, .05) },
+  { name: 'il cuore', emoji: '❤️', c0: 15, r0: 15,
+    in: (x, y) => inHeart(x, y, .5, .44, .3) || stand(x, y),
+    fill: (x, y) => inHeart(x, y, .5, .44, .13) },
+  { name: 'la macchina', emoji: '🚗', c0: 15, r0: 15,
+    in: (x, y) => inR(x, y, .04, .42, .96, .78) || inP(x, y, [[.22, .43], [.34, .12], [.68, .12], [.82, .43]]) || inC(x, y, .25, .82, .17) || inC(x, y, .75, .82, .17),
+    fill: (x, y) => inC(x, y, .25, .82, .1) || inC(x, y, .75, .82, .1) || inR(x, y, .36, .2, .48, .4) || inR(x, y, .53, .2, .68, .4) || inC(x, y, .93, .52, .04) },
+  { name: 'il razzo', emoji: '🚀', c0: 15, r0: 15,
+    in: (x, y) => inE(x, y, .5, .48, .2, .4) || inP(x, y, [[.34, .55], [.12, .95], [.36, .86]]) || inP(x, y, [[.66, .55], [.88, .95], [.64, .86]]) || inP(x, y, [[.4, .86], [.6, .86], [.5, 1]]),
+    fill: (x, y) => inC(x, y, .5, .38, .08) || inP(x, y, [[.42, .88], [.58, .88], [.5, 1]]) || Math.abs(y - .6) < .03 },
+  { name: 'il pesce', emoji: '🐟', c0: 15, r0: 15,
+    in: (x, y) => inE(x, y, .42, .42, .36, .25) || inP(x, y, [[.7, .42], [.98, .14], [.98, .7]]) || inP(x, y, [[.32, .2], [.52, .04], [.56, .22]]) || stand(x, y),
+    fill: (x, y) => inC(x, y, .2, .36, .05) || inP(x, y, [[.34, .3], [.52, .42], [.34, .54]]) },
+  { name: 'il fiore', emoji: '🌸', c0: 15, r0: 15,
+    in: (x, y) => { for (let i = 0; i < 6; i++) { const a = i * Math.PI / 3; if (inC(x, y, .5 + Math.cos(a) * .18, .3 + Math.sin(a) * .18, .13)) return true; } return inC(x, y, .5, .3, .12) || inR(x, y, .46, .4, .54, 1) || inE(x, y, .37, .72, .14, .06) || inE(x, y, .63, .62, .14, .06) || inR(x, y, .34, .94, .66, 1); },
+    fill: (x, y) => inC(x, y, .5, .3, .1) || inE(x, y, .37, .72, .09, .03) || inE(x, y, .63, .62, .09, .03) },
+];
+// trasforma la forma in righe di lattine ('#' contorno, 'o' pieno, '.' vuoto)
+const GRID_K = 1.45; // più alto = più lattine e forme più precise
+function gridFromShape(F) {
+  F.cols = Math.round(F.c0 * GRID_K); F.rows = Math.round(F.r0 * GRID_K);
+  const at = (r, c) => r >= 0 && c >= 0 && r < F.rows && c < F.cols && F.in((c + .5) / F.cols, (r + .5) / F.rows);
+  const rows = [];
+  for (let r = 0; r < F.rows; r++) {
+    let s = '';
+    for (let c = 0; c < F.cols; c++) {
+      const x = (c + .5) / F.cols, y = (r + .5) / F.rows;
+      if (!at(r, c)) { s += '.'; continue; }
+      let edge = false; for (let dr = -1; dr <= 1 && !edge; dr++) for (let dc = -1; dc <= 1; dc++) if (!at(r + dr, c + dc)) { edge = true; break; }
+      s += edge ? '#' : (F.fill && F.fill(x, y)) ? 'o' : '.';
+    }
+    rows.push(s);
+  }
+  // la riga più in basso con qualcosa diventa la base sul tavolo
+  while (rows.length && !/[#o]/.test(rows[rows.length - 1])) rows.pop();
+  while (rows.length && !/[#o]/.test(rows[0])) rows.shift();
+  return rows;
+}
+for (const F of FIGURES) F.grid = gridFromShape(F);
+
+// materiali: cambiano a ogni figura (cosa sono le "lattine")
+const MATERIALS = [
+  { key: 'lattine',   name: 'lattine',   cols: [['#ff8fb1', '#ffd6e4'], ['#7fb8ff', '#d6ebff'], ['#ffd34d', '#fff3c2'], ['#9fe6bf', '#e2f8ec'], ['#c9a7f5', '#efe4ff']] },
+  { key: 'birilli',   name: 'birilli',   cols: [['#ff7f8a', '#ffffff'], ['#6f9ff0', '#ffffff'], ['#3fc488', '#ffffff'], ['#ffad4f', '#ffffff']] },
+  { key: 'cubi',      name: 'cubi',      cols: [['#ff8fb1', '#ffffff'], ['#ffd34d', '#ffffff'], ['#7fb8ff', '#ffffff'], ['#9fe6bf', '#ffffff'], ['#c9a7f5', '#ffffff']] },
+  { key: 'barattoli', name: 'barattoli', cols: [['#ff8fb1', '#ffe0ea'], ['#ffd34d', '#fff5cf'], ['#9fd3ff', '#e3f3ff'], ['#c9a7f5', '#f0e6ff']] },
+];
+
+// =========================================================
+//  STATO
+// =========================================================
+let W = 0, H = 0, DPR = 1, R = 40;
+let VPX = 0, VPY = 0, BASEY = 0, FLOORY = 0, WALLX = 0, S = 40;   // geometria (vedi layout)
+const ZB = 2.6;            // parete in fondo al tendone
+const TABLE_Z = .18;       // profondità del tavolo
+let started = false, time = 0, level = 0, shots = 0, figure = null, mat = MATERIALS[0];
+let cans = [], flyers = [], parts = [], texts = [], ball = null, hold = null, finish = null, levelT = 0;
+let figBag = [];
+let cannonAim = 0, recoil = 0, puff = 0;
+
+// le 3 fasce della forza (regola fissa: Lolo può impararla)
+const POWER = [
+  { max: .34, key: 'morbido', radius: 1.5, word: 'TOC!',    wc: '#6fb0e8', kick: .9 },
+  { max: .72, key: 'medio',   radius: 2.3, word: 'BOOM!',   wc: '#ff8f6b', kick: 1.5 },
+  { max: 1.01, key: 'forte',  radius: 0,   word: 'SWOOSH!', wc: '#a98bff', kick: 3.2 },
+];
+const powerBand = p => POWER.find(b => p < b.max);
+
+// =========================================================
+//  GEOMETRIA: un tendone del circo visto da davanti, con il punto di fuga in alto.
+//  Il piano z = 0 è quello del tavolo con la figura; più z cresce, più le cose vanno "in fondo".
+// =========================================================
+function layout() {
+  DPR = Math.min(2, window.devicePixelRatio || 1);
+  W = window.innerWidth; H = window.innerHeight;
+  cv.width = Math.round(W * DPR); cv.height = Math.round(H * DPR);
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  R = Math.min(W, H) / 12;
+  VPX = W / 2; VPY = H * .3;
+  BASEY = H * .64; WALLX = W * .62;
+  if (figure) placeFigure();
+}
+function project(x, y, z) {
+  const k = 1 / (1 + Math.max(-.6, z) * .9);
+  return { x: VPX + (x - VPX) * k, y: VPY + (y - VPY) * k, k };
+}
+
+// =========================================================
+//  FIGURA
+// =========================================================
+function nextFigure() {
+  if (!figBag.length) { figBag = shuffle(FIGURES.slice()); if (figure && figBag[figBag.length - 1] === figure) figBag.reverse(); }
+  return figBag.pop();
+}
+function buildLevel() {
+  figure = level === 0 ? FIGURES[0] : nextFigure();
+  mat = MATERIALS[level % MATERIALS.length];
+  const colA = pick(mat.cols), colB = pick(mat.cols.filter(c => c !== colA)); // contorno e ripieno sempre di colori diversi
+  cans = []; flyers = []; ball = null; shots = 0; finish = null; levelT = 0;
+  const rows = figure.grid, nr = rows.length, nc = Math.max(...rows.map(r => r.length));
+  rows.forEach((row, r) => [...row].forEach((ch, c) => {
+    if (ch === '.' || ch === ' ') return;
+    const col = ch === 'o' ? colB : colA;
+    cans.push({ r, c, fill: ch === 'o', col, face: Math.random() < .22, ph: rand(0, 6), wob: 0, standing: true, fallAt: 0 });
+  }));
+  figure.nr = nr; figure.nc = nc;
+  // controllo: ciò che non è collegato al tavolo all'inizio viene tolto (così la figura non crolla da sola)
+  let keep = connectedSet();
+  for (const cn of cans) if (!keep.has(cn)) { let best = null, bd = Infinity; for (const o of keep) { const d = Math.hypot(o.r - cn.r, o.c - cn.c); if (d < bd) { bd = d; best = o; } } cn.anchor = best; }
+  keep = connectedSet();
+  cans = cans.filter(cn => keep.has(cn));
+  figure.total = cans.length;
+  figure.par = Math.max(2, Math.ceil(cans.length / 7)); // tiri "giusti" per 3 stelle (circa 1 ogni 7 lattine)
+  placeFigure();
+}
+function placeFigure() {
+  const nr = figure.nr, nc = figure.nc;
+  S = Math.min(W * .6 / nc, (BASEY - H * .17) / nr); // la figura sta sul tavolo, lontano: resta spazio sopra
+  FLOORY = BASEY + S * 1.7;
+  for (const cn of cans) {
+    cn.x = W / 2 + (cn.c - (nc - 1) / 2) * S;
+    cn.y = BASEY - (nr - 1 - cn.r) * S - S * .5;
+  }
+}
+// tutte le lattine in piedi collegate (anche in diagonale) a una lattina della riga in basso
+function connectedSet() {
+  const nr = figure ? figure.nr || figure.grid.length : 0, map = new Map();
+  for (const cn of cans) if (cn.standing) map.set(cn.r * 100 + cn.c, cn);
+  const seen = new Set(), stack = [];
+  for (const cn of map.values()) if (cn.r === nr - 1) { seen.add(cn); stack.push(cn); }
+  const grow = () => { while (stack.length) {
+    const a = stack.pop();
+    for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) {
+      const b = map.get((a.r + dr) * 100 + a.c + dc);
+      if (b && !seen.has(b)) { seen.add(b); stack.push(b); }
+    }
+  } };
+  grow();
+  // un dettaglio "attaccato" resta su finché sta su la lattina a cui è attaccato
+  for (let changed = true; changed;) {
+    changed = false;
+    for (const cn of map.values()) if (!seen.has(cn) && cn.anchor && cn.anchor.standing && seen.has(cn.anchor)) { seen.add(cn); stack.push(cn); changed = true; }
+    grow();
+  }
+  return seen;
+}
+
+// =========================================================
+//  SPARO
+// =========================================================
+const CANNON_K = .62; // grandezza del cannone
+function muzzle() { const L = R * 3.3 * CANNON_K, by = H + R * .3 * CANNON_K; return { x: W / 2 + Math.sin(cannonAim) * L, y: by - Math.cos(cannonAim) * L }; }
+function fire(tx, ty, p) {
+  shots++;
+  const m = muzzle(), band = powerBand(p);
+  // 🐢: il colpo "trova" la lattina più vicina al dito (entro SPD().snap caselle)
+  let target = null, best = Infinity;
+  for (const cn of cans) if (cn.standing) {
+    const d = Math.hypot(cn.x - tx, cn.y - ty) / S;
+    if (d < best) { best = d; target = cn; }
+  }
+  if (target && best > SPD().snap) target = null;
+  const ex = target ? target.x : tx, ey = target ? target.y : ty;
+  ball = { sx: m.x, sy: m.y, ex, ey, t: 0, dur: .32 + (1 - p) * .12, p, band, target, col: pick(CONFETTI), col2: pick(CONFETTI) };
+  recoil = 1; puff = 1;
+  sfx.boom(p);
+  for (let i = 0; i < 18; i++) { const a = -Math.PI / 2 + rand(-.9, .9), v = rand(150, 420); parts.push({ x: m.x, y: m.y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: rand(.5, 1), max: 1, c: pick(CONFETTI), s: R * rand(.08, .16), star: Math.random() < .5, g: 500 }); }
+  for (let i = 0; i < 8; i++) parts.push({ x: m.x + rand(-R * .4, R * .4), y: m.y, vx: rand(-60, 60), vy: rand(-140, -60), life: rand(.5, .9), max: .9, c: 'rgba(255,255,255,.85)', s: R * rand(.3, .5), puff: true, g: -40 });
+}
+function impact() {
+  const b = ball, band = b.band;
+  if (!b.target) { // mancato: la palla passa e va in fondo a rimbalzare
+    flyers.push({ ball: true, x: b.ex, y: b.ey, z: .05, vx: rand(-.1, .1) * W, vy: -H * .25, vz: 1.6 + b.p * 2, vr: 0, rot: 0, col: b.col, col2: b.col2, rest: 0, alpha: 1 });
+    addText(pick(['Quasi!', 'Ancora!', 'Oh oh!']), b.ex, b.ey - S, '#6a7bd1', R * .7, 1.1);
+    ball = null; return;
+  }
+  const hit = b.target, knocked = [];
+  knocked.push({ cn: hit, d: 0 });
+  if (band.radius > 0) for (const cn of cans) if (cn.standing && cn !== hit) {
+    const d = Math.hypot(cn.r - hit.r, cn.c - hit.c) / GRID_K;
+    if (d <= band.radius) knocked.push({ cn, d });
+  }
+  for (const { cn, d } of knocked) knock(cn, hit, band, d, b.p);
+  addText(band.word, hit.x, hit.y - S * 1.2, band.wc, R * (band.key === 'medio' ? 1.1 : .9), 1.1);
+  for (let i = 0; i < 16; i++) { const a = rand(0, Math.PI * 2), v = rand(120, 380); parts.push({ x: hit.x, y: hit.y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: rand(.5, .9), max: .9, c: pick(CONFETTI), s: R * rand(.08, .15), star: true, g: 400 }); }
+  if (band.key === 'forte') flyers.push({ ball: true, x: hit.x, y: hit.y, z: .1, vx: rand(-.05, .05) * W, vy: -H * .1, vz: 4, vr: 0, rot: 0, col: b.col, col2: b.col2, rest: 0, alpha: 1 }); // buca e va avanti
+  ball = null;
+  collapse();
+  const fell = knocked.length;
+  if (fell >= 10) setTimeout(() => speak('Wow!'), 250);
+}
+// una lattina colpita parte verso il fondo e di lato (mai verso di noi)
+function knock(cn, from, band, d, p) {
+  if (!cn.standing) return;
+  cn.standing = false;
+  const side = cn === from ? (Math.random() < .5 ? -1 : 1) : Math.sign(cn.c - from.c) || (Math.random() < .5 ? -1 : 1);
+  const up = cn === from ? 1 : Math.sign(from.r - cn.r) * .3 + .7;
+  const k = band.kick * (1 - d / (band.radius + 1.5) * .45);
+  flyers.push({
+    x: cn.x, y: cn.y, z: 0, col: cn.col, fill: cn.fill, face: cn.face, ph: cn.ph, mat: mat.key,
+    vx: side * W * rand(.06, .16) * k * (cn === from ? .5 : 1),
+    vy: -H * rand(.5, .8) * Math.min(1.3, k) * up,
+    vz: rand(.35, .6) * k,
+    vr: side * rand(5, 11) * Math.min(1.4, k), rot: 0, rest: 0, alpha: 1, delay: d * .035,
+  });
+  for (const o of cans) if (o.standing && Math.abs(o.r - cn.r) + Math.abs(o.c - cn.c) <= 2) o.wob = 1;
+}
+// ciò che non tocca più il tavolo (nemmeno in diagonale) si stacca e cade, un po' alla volta
+function collapse() {
+  const keep = connectedSet();
+  for (const cn of cans) if (cn.standing && !keep.has(cn)) {
+    cn.standing = false;
+    flyers.push({
+      x: cn.x, y: cn.y, z: 0, col: cn.col, fill: cn.fill, face: cn.face, ph: cn.ph, mat: mat.key,
+      vx: rand(-.05, .05) * W, vy: -H * rand(0, .1), vz: rand(.35, .7), vr: rand(-4, 4), rot: 0, rest: 0, alpha: 1,
+      delay: .1 + (figure.nr - 1 - cn.r) * .03 + rand(0, .15),
+    });
+  }
+}
+
+// =========================================================
+//  FISICA DELLE COSE CHE VOLANO: rimbalzano sul pavimento, sulle pareti e in fondo
+// =========================================================
+function updateFlyers(dt) {
+  // rimbalzi ESAGERATI ma lenti: è la parte che fa ridere (gravità bassa, tanti rimbalzi, schiacciate)
+  const G = H * 1.05;
+  for (const f of flyers) {
+    if (f.delay > 0) { f.delay -= dt; continue; }
+    f.sq = Math.max(0, (f.sq || 0) - dt * 3.5);
+    if (f.rest > 0) { f.rest += dt; f.vr *= Math.exp(-4 * dt); f.rot += f.vr * dt; if (f.rest > 3.2) f.alpha -= dt * 1.5; continue; }
+    f.vy += G * dt;
+    f.x += f.vx * dt; f.y += f.vy * dt; f.z += f.vz * dt; f.rot += f.vr * dt;
+    const k = 1 / (1 + f.z * .9), vol = .14 * k;
+    // pavimento (dietro al tavolo, più in basso): rimbalza alto tante volte
+    if (f.y > FLOORY - S * .35 && f.vy > 0 && f.z > TABLE_Z * .5) {
+      f.y = FLOORY - S * .35;
+      f.bounces = (f.bounces || 0) + 1;
+      const hard = f.vy > H * .15;
+      f.vy = -Math.max(f.vy * .74, f.bounces <= 3 ? H * .32 : 0); // i primi 3 rimbalzi sono sempre belli alti
+      f.vx = f.vx * .9 + rand(-.04, .04) * W; f.vz *= .82;
+      f.vr = -f.vr * .8 + rand(-6, 6); f.sq = 1;
+      if (hard) { if (f.ball) sfx.pop(); else sfx.hit(f.mat, vol); dust(f); }
+      if (f.bounces > 3 && Math.abs(f.vy) < H * .14) { f.vy = 0; f.rest = .01; }
+    }
+    // pareti del tendone: rimbalzo quasi pieno
+    if (Math.abs(f.x - W / 2) > WALLX) { f.x = W / 2 + Math.sign(f.x - W / 2) * WALLX; f.vx = -f.vx * .85; f.vr = -f.vr + rand(-4, 4); f.sq = 1; if (!f.ball) sfx.hit(f.mat, vol * .8); }
+    // parete in fondo
+    if (f.z > ZB) { f.z = ZB; f.vz = -Math.abs(f.vz) * .6; f.vr += rand(-5, 5); f.sq = 1; if (f.ball) sfx.pop(); else sfx.hit(f.mat, vol * .7); }
+    if (f.z < TABLE_Z && f.vz < 0) f.vz = Math.abs(f.vz) * .5; // non torna mai verso di noi
+  }
+  flyers = flyers.filter(f => f.alpha > 0);
+}function dust(f) {
+  const p = project(f.x, FLOORY, f.z);
+  for (let i = 0; i < 4; i++) parts.push({ x: p.x + rand(-S, S) * .3 * p.k, y: p.y, vx: rand(-40, 40), vy: rand(-50, -10), life: .5, max: .5, c: 'rgba(255,255,255,.7)', s: S * .2 * p.k, puff: true, g: 0 });
+}
+
+function addText(s, x, y, c, size, life) { texts.push({ s, x, y, t: 0, life: life || 1.2, c, size: size || R * .7 }); }
+
+// =========================================================
+//  AGGIORNAMENTO
+// =========================================================
+function update(dt) {
+  time += dt; levelT += dt;
+  recoil = Math.max(0, recoil - dt * 4); puff = Math.max(0, puff - dt * 2);
+  // la canna segue il dito
+  const aimX = hold ? hold.x : (ball ? ball.ex : W / 2);
+  const want = clamp((aimX - W / 2) / W * 1.1, -.5, .5);
+  cannonAim += (want - cannonAim) * Math.min(1, dt * 10);
+  if (hold) {
+    const p = holdPower();
+    const step = Math.floor(p * 10);
+    if (step !== hold.step) { hold.step = step; if (p < 1) sfx.charge(p); }
+  }
+  if (ball) { ball.t += dt / ball.dur; if (ball.t >= 1) impact(); }
+  for (const cn of cans) cn.wob = Math.max(0, cn.wob - dt * 2.5);
+  updateFlyers(dt);
+  for (const q of parts) { q.vy += q.g * dt; q.x += q.vx * dt; q.y += q.vy * dt; q.life -= dt; }
+  parts = parts.filter(q => q.life > 0);
+  for (const t of texts) t.t += dt;
+  texts = texts.filter(t => t.t < t.life);
+  // figura finita?
+  if (!finish && figure && started && !cans.some(c => c.standing) && !ball) {
+    const rating = shots <= figure.par ? 3 : shots <= figure.par * 2 ? 2 : 1;
+    finish = { t: 0, rating, shown: 0 };
+    setTimeout(() => { sfx.fanfare(); speak(rating === 3 ? 'Bravissimo Lolo!' : 'Bravo Lolo!'); }, 700);
+  }
+  if (finish) {
+    finish.t += dt;
+    const n = Math.floor((finish.t - .9) / .35) + 1;
+    if (finish.t > .9 && finish.shown < Math.min(finish.rating, n)) { sfx.star(finish.shown); finish.shown++; }
+    if (Math.random() < .4) parts.push({ x: rand(0, W), y: -10, vx: rand(-30, 30), vy: rand(80, 160), life: 3, max: 3, c: pick(CONFETTI), s: R * rand(.1, .18), star: Math.random() < .5, g: 30 });
+    if (finish.t > 5) { level++; buildLevel(); }
+  }
+}
+// forza = quanto si tiene premuto (non quanto si preme)
+function holdPower() { return hold ? clamp((time - hold.t0) / SPD().fill, .05, 1) : 0; }
+
+// =========================================================
+//  DISEGNO — le cose da abbattere (origine al centro, w×h = misure)
+// =========================================================
+function drawItem(c, kind, w, h, col, face, happy) {
+  const [a, b] = col;
+  c.lineWidth = Math.max(1, w * .05); c.strokeStyle = 'rgba(74,58,85,.35)';
+  if (kind === 'lattine') {
+    rr(c, -w / 2, -h / 2, w, h, w * .18); c.fillStyle = a; c.fill(); c.stroke();
+    c.fillStyle = b; c.fillRect(-w / 2, -h * .12, w, h * .3);
+    c.fillStyle = a; starPath(c, 0, h * .03, w * .14, 0); c.fill();
+    c.fillStyle = '#e8eaf2'; ell(c, 0, -h / 2 + w * .06, w * .48, w * .12); c.fill();
+    c.fillStyle = 'rgba(255,255,255,.45)'; rr(c, -w * .36, -h * .38, w * .12, h * .7, w * .06); c.fill();
+  } else if (kind === 'birilli') {
+    c.beginPath();
+    c.moveTo(-w * .14, -h * .5);
+    c.quadraticCurveTo(-w * .3, -h * .42, -w * .2, -h * .18);
+    c.quadraticCurveTo(-w * .5, h * .1, -w * .3, h * .5);
+    c.lineTo(w * .3, h * .5);
+    c.quadraticCurveTo(w * .5, h * .1, w * .2, -h * .18);
+    c.quadraticCurveTo(w * .3, -h * .42, w * .14, -h * .5);
+    c.closePath(); c.fillStyle = b; c.fill(); c.stroke();
+    c.fillStyle = a; c.fillRect(-w * .21, -h * .2, w * .42, h * .06); c.fillRect(-w * .24, -h * .1, w * .48, h * .06);
+    c.fillStyle = 'rgba(255,255,255,.7)'; ell(c, -w * .14, h * .12, w * .06, h * .18); c.fill();
+  } else if (kind === 'cubi') {
+    rr(c, -w * .48, -h * .46, w * .96, h * .92, w * .12); c.fillStyle = a; c.fill(); c.stroke();
+    c.fillStyle = 'rgba(255,255,255,.85)';
+    const sh = Math.floor((face ? 1 : 0) + w) % 3;
+    if (sh === 0) { starPath(c, 0, 0, w * .26, 0); c.fill(); }
+    else if (sh === 1) { circ(c, 0, 0, w * .2); c.fill(); }
+    else { c.beginPath(); c.moveTo(0, w * .22); c.bezierCurveTo(-w * .34, -w * .02, -w * .14, -w * .3, 0, -w * .1); c.bezierCurveTo(w * .14, -w * .3, w * .34, -w * .02, 0, w * .22); c.fill(); }
+    c.fillStyle = 'rgba(255,255,255,.35)'; rr(c, -w * .4, -h * .4, w * .8, h * .14, w * .06); c.fill();
+  } else { // barattoli di vetro con le caramelle
+    rr(c, -w * .44, -h * .34, w * .88, h * .84, w * .22); c.fillStyle = b; c.fill(); c.stroke();
+    for (const [x, y, k] of [[-.18, .25, 0], [.16, .28, 1], [0, .06, 2], [-.15, -.08, 3], [.17, -.05, 4]]) { c.fillStyle = CONFETTI[k]; circ(c, x * w, y * h, w * .11); c.fill(); }
+    c.fillStyle = a; rr(c, -w * .4, -h * .5, w * .8, h * .18, w * .06); c.fill(); c.stroke();
+    c.fillStyle = 'rgba(255,255,255,.55)'; rr(c, -w * .32, -h * .24, w * .1, h * .6, w * .05); c.fill();
+  }
+  if (face) { // faccina simpatica
+    const fy = kind === 'birilli' ? -h * .32 : kind === 'barattoli' ? h * .02 : -h * .28;
+    const fw = kind === 'birilli' ? w * .1 : w * .14;
+    c.fillStyle = INK; c.strokeStyle = INK; c.lineWidth = Math.max(1, w * .045); c.lineCap = 'round';
+    if (happy) { for (const s of [-1, 1]) { c.beginPath(); c.arc(s * fw, fy, w * .05, Math.PI * 1.1, Math.PI * 1.9); c.stroke(); } c.fillStyle = '#c4566a'; circ(c, 0, fy + w * .11, w * .06); c.fill(); }
+    else { for (const s of [-1, 1]) { circ(c, s * fw, fy, w * .04); c.fill(); } c.beginPath(); c.arc(0, fy + w * .04, w * .08, Math.PI * .15, Math.PI * .85); c.stroke(); }
+  }
+}
+
+// =========================================================
+//  DISEGNO — il tendone del circo
+// =========================================================
+function quad(pts, col) { ctx.fillStyle = col; ctx.beginPath(); pts.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)); ctx.closePath(); ctx.fill(); }
+function drawTent() {
+  // cielo del tendone: spicchi rosa e bianchi che partono dal punto di fuga
+  ctx.fillStyle = '#ffe1ec'; ctx.fillRect(0, 0, W, H);
+  const n = 14;
+  for (let i = 0; i < n; i++) {
+    if (i % 2) continue;
+    const a0 = Math.PI + i / n * Math.PI, a1 = Math.PI + (i + 1) / n * Math.PI, L = Math.max(W, H) * 1.5;
+    ctx.fillStyle = '#ffc2d6'; ctx.beginPath(); ctx.moveTo(VPX, VPY); ctx.lineTo(VPX + Math.cos(a0) * L, VPY + Math.sin(a0) * L); ctx.lineTo(VPX + Math.cos(a1) * L, VPY + Math.sin(a1) * L); ctx.closePath(); ctx.fill();
+  }
+  const TOP = H * .02;
+  const bw = [project(W / 2 - WALLX, TOP, ZB), project(W / 2 + WALLX, TOP, ZB), project(W / 2 + WALLX, FLOORY, ZB), project(W / 2 - WALLX, FLOORY, ZB)];
+  // pareti laterali (strisce)
+  for (const sd of [-1, 1]) {
+    const x = W / 2 + sd * WALLX, zs = 8;
+    for (let i = 0; i < zs; i++) {
+      const z0 = -.4 + i / zs * (ZB + .4), z1 = -.4 + (i + 1) / zs * (ZB + .4);
+      quad([project(x, TOP, z0), project(x, TOP, z1), project(x, FLOORY, z1), project(x, FLOORY, z0)], i % 2 ? '#ffd6e4' : '#fff4f8');
+    }
+  }
+  // parete in fondo con il sipario
+  quad(bw, '#fff6ea');
+  const cw = (bw[1].x - bw[0].x) / 10;
+  for (let i = 0; i < 10; i++) { ctx.fillStyle = i % 2 ? '#ffb3c9' : '#ff9fbd'; ctx.fillRect(bw[0].x + i * cw, bw[0].y, cw + 1, bw[3].y - bw[0].y); }
+  ctx.fillStyle = 'rgba(255,255,255,.25)'; for (let i = 0; i < 10; i++) ctx.fillRect(bw[0].x + i * cw + cw * .15, bw[0].y, cw * .12, bw[3].y - bw[0].y);
+  // festone di bandierine
+  const fy = bw[0].y + (bw[3].y - bw[0].y) * .12;
+  ctx.strokeStyle = '#c9a7f5'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(bw[0].x, fy); ctx.quadraticCurveTo(W / 2, fy + H * .05, bw[1].x, fy); ctx.stroke();
+  for (let i = 1; i < 12; i++) {
+    const t = i / 12, x = bw[0].x + (bw[1].x - bw[0].x) * t, y = fy + Math.sin(t * Math.PI) * H * .025;
+    ctx.fillStyle = CONFETTI[i % CONFETTI.length]; ctx.beginPath(); ctx.moveTo(x - cw * .2, y); ctx.lineTo(x + cw * .2, y); ctx.lineTo(x, y + cw * .35); ctx.closePath(); ctx.fill();
+  }
+  // pavimento a assi
+  const zs = 9;
+  for (let i = 0; i < zs; i++) {
+    const z0 = -.4 + i / zs * (ZB + .4), z1 = -.4 + (i + 1) / zs * (ZB + .4);
+    quad([project(W / 2 - WALLX, FLOORY, z0), project(W / 2 + WALLX, FLOORY, z0), project(W / 2 + WALLX, FLOORY, z1), project(W / 2 - WALLX, FLOORY, z1)], i % 2 ? '#f3dcc2' : '#f8e6d2');
+  }
+  // luce del riflettore sulla figura
+  const g = ctx.createRadialGradient(W / 2, BASEY - S * 3, 0, W / 2, BASEY - S * 3, Math.max(W, H) * .45);
+  g.addColorStop(0, 'rgba(255,255,230,.45)'); g.addColorStop(1, 'rgba(255,255,230,0)');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+}
+function drawTable() {
+  const nc = figure.nc, half = (nc / 2 + .8) * S, y = BASEY;
+  // gambe
+  ctx.fillStyle = '#d9a5c9';
+  for (const sd of [-1, 1]) { const a = project(W / 2 + sd * (half - S * .4), y, TABLE_Z * .5), b = project(W / 2 + sd * (half - S * .4), FLOORY, TABLE_Z * .5); ctx.fillRect(a.x - S * .12, a.y, S * .24, b.y - a.y); }
+  // piano
+  quad([project(W / 2 - half, y, 0), project(W / 2 + half, y, 0), project(W / 2 + half, y, TABLE_Z), project(W / 2 - half, y, TABLE_Z)], '#fff0f6');
+  // tovaglia davanti con le smerlature
+  const th = S * .55;
+  ctx.fillStyle = '#9fd3ff'; ctx.fillRect(W / 2 - half, y, half * 2, th);
+  ctx.fillStyle = '#c6e6ff'; for (let x = W / 2 - half; x < W / 2 + half; x += S * .7) ctx.fillRect(x, y, S * .35, th);
+  ctx.fillStyle = '#9fd3ff'; for (let x = W / 2 - half + S * .25; x < W / 2 + half; x += S * .5) { circ(ctx, x, y + th, S * .25); ctx.fill(); }
+  ctx.fillStyle = 'rgba(255,255,255,.6)'; ctx.fillRect(W / 2 - half, y, half * 2, S * .06);
+}
+function drawStanding() {
+  const w = S * .84, h = S * .98;
+  for (const cn of cans) if (cn.standing) {
+    ctx.save(); ctx.translate(cn.x, cn.y + S * .01);
+    if (cn.wob > 0) ctx.rotate(Math.sin(time * 30 + cn.ph) * cn.wob * .12);
+    else ctx.rotate(Math.sin(time * 1.5 + cn.ph) * .012);
+    drawItem(ctx, mat.key, w, h, cn.col, cn.face, false);
+    ctx.restore();
+  }
+}
+function drawFlyers() {
+  const list = flyers.filter(f => !(f.delay > 0)).sort((a, b) => b.z - a.z);
+  for (const f of list) {
+    const p = project(f.x, f.y, f.z);
+    ctx.save(); ctx.globalAlpha = clamp(f.alpha, 0, 1);
+    // ombra sul pavimento
+    if (f.z > TABLE_Z * .5) { const sp = project(f.x, FLOORY, f.z); ctx.fillStyle = 'rgba(120,80,60,.15)'; ell(ctx, sp.x, sp.y, S * .4 * sp.k, S * .1 * sp.k); ctx.fill(); }
+    ctx.translate(p.x, p.y); ctx.rotate(f.rot); ctx.scale(p.k * (1 + (f.sq || 0) * .35), p.k * (1 - (f.sq || 0) * .3));
+    if (f.ball) drawBallShape(S * .42, f.col, f.col2);
+    else drawItem(ctx, f.mat, S * .84, S * .98, f.col, f.face, true);
+    ctx.restore();
+  }
+  // le cose ancora "in attesa di cadere" restano dove erano
+  for (const f of flyers) if (f.delay > 0) {
+    ctx.save(); ctx.translate(f.x, f.y); ctx.rotate(Math.sin(time * 30 + f.ph) * .1);
+    drawItem(ctx, f.mat, S * .84, S * .98, f.col, f.face, false); ctx.restore();
+  }
+}
+function drawBallShape(r, a, b) {
+  ctx.fillStyle = a; circ(ctx, 0, 0, r); ctx.fill();
+  ctx.fillStyle = b; ctx.beginPath(); ctx.arc(0, 0, r, -.6, .6); ctx.closePath(); ctx.fill(); ctx.beginPath(); ctx.arc(0, 0, r, Math.PI - .6, Math.PI + .6); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#ffffff'; for (const [x, y] of [[-.35, -.35], [.3, .25], [-.1, .45]]) { circ(ctx, x * r, y * r, r * .12); ctx.fill(); }
+  ctx.fillStyle = 'rgba(255,255,255,.6)'; ell(ctx, -r * .35, -r * .45, r * .25, r * .14, -.5); ctx.fill();
+}
+function drawBall() {
+  if (!ball) return;
+  const t = clamp(ball.t, 0, 1), e = 1 - Math.pow(1 - t, 2);
+  const x = ball.sx + (ball.ex - ball.sx) * e, y = ball.sy + (ball.ey - ball.sy) * e - Math.sin(t * Math.PI) * H * .06;
+  const r = R * .75 * (1 - e) + S * .42 * e;
+  ctx.save(); ctx.translate(x, y); ctx.rotate(time * 12); drawBallShape(r, ball.col, ball.col2); ctx.restore();
+}
+
+// il cannone del circo, come se fosse nelle nostre mani (visto da dietro, punta dritto davanti)
+function drawCannon() {
+  const bx = W / 2, by = H + R * .3 * CANNON_K;
+  const charging = hold ? holdPower() : 0;
+  ctx.save();
+  ctx.translate(bx, by + recoil * R * .4); ctx.scale(CANNON_K, CANNON_K);
+  // ruote
+  for (const sd of [-1, 1]) {
+    ctx.save(); ctx.translate(sd * R * 1.55, -R * .5);
+    ctx.fillStyle = '#ffd34d'; circ(ctx, 0, 0, R * .95); ctx.fill();
+    ctx.fillStyle = '#ff8fb1'; circ(ctx, 0, 0, R * .75); ctx.fill();
+    ctx.strokeStyle = '#ffd34d'; ctx.lineWidth = R * .12;
+    for (let i = 0; i < 6; i++) { const a = i * Math.PI / 3 + time * .2; ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(Math.cos(a) * R * .75, Math.sin(a) * R * .75); ctx.stroke(); }
+    ctx.fillStyle = '#fff3c2'; circ(ctx, 0, 0, R * .2); ctx.fill();
+    ctx.restore();
+  }
+  // canna a strisce che punta dentro lo schermo
+  ctx.rotate(cannonAim);
+  const sw = 1 + charging * .06 + Math.sin(time * 30) * charging * .02;
+  ctx.scale(sw, 1);
+  const L = R * 3.3, wb = R * 1.35, wt = R * .95;
+  ctx.beginPath(); ctx.moveTo(-wb, 0); ctx.lineTo(-wt, -L); ctx.lineTo(wt, -L); ctx.lineTo(wb, 0); ctx.closePath();
+  ctx.fillStyle = '#c9a7f5'; ctx.fill();
+  ctx.save(); ctx.clip();
+  const bands = ['#ff8fb1', '#ffd34d', '#9fd3ff', '#9fe6bf'];
+  for (let i = 0; i < 9; i++) { ctx.fillStyle = bands[i % bands.length]; ctx.fillRect(-wb, -L + i * L / 9 * 1.02, wb * 2, L / 18); }
+  ctx.fillStyle = 'rgba(255,255,255,.3)'; ctx.fillRect(-wb * .55, -L, wb * .22, L);
+  ctx.restore();
+  ctx.fillStyle = '#ffffff'; for (let i = 0; i < 3; i++) { starPath(ctx, 0, -L * (.25 + i * .25), R * .16, time); ctx.fill(); }
+  // bocca del cannone
+  ctx.fillStyle = '#ffd34d'; ell(ctx, 0, -L, wt * 1.12, R * .42); ctx.fill();
+  ctx.fillStyle = '#5a4a6a'; ell(ctx, 0, -L, wt * .82, R * .28); ctx.fill();
+  if (charging > 0) { ctx.fillStyle = `rgba(255,220,120,${.3 + charging * .5})`; ell(ctx, 0, -L, wt * .6 * charging, R * .2 * charging); ctx.fill(); }
+  ctx.restore();
+  // fumo dello sparo
+  if (puff > 0) { const m = muzzle(); ctx.fillStyle = `rgba(255,255,255,${puff * .8})`; for (let i = 0; i < 5; i++) { circ(ctx, m.x + Math.cos(i * 1.3) * R * (1 - puff) * 1.2, m.y - R * .3 + Math.sin(i * 1.3) * R * .4 * (1 - puff), R * .5 * puff + R * .2); ctx.fill(); } }
+}
+// anello della carica sul punto da colpire: più si tiene premuto, più si riempie
+function drawHold() {
+  if (!hold) return;
+  const p = holdPower(), band = powerBand(p), r = R * .95;
+  ctx.save(); ctx.translate(hold.x, hold.y);
+  ctx.strokeStyle = 'rgba(255,255,255,.75)'; ctx.lineWidth = R * .32; circ(ctx, 0, 0, r); ctx.stroke();
+  ctx.strokeStyle = band.wc; ctx.lineCap = 'round'; ctx.lineWidth = R * .22;
+  ctx.beginPath(); ctx.arc(0, 0, r, -Math.PI / 2, -Math.PI / 2 + p * Math.PI * 2 * .999); ctx.stroke();
+  ctx.fillStyle = band.wc; circ(ctx, 0, 0, R * .14 * (1 + Math.sin(time * 14) * .2)); ctx.fill();
+  if (p >= 1) { ctx.fillStyle = '#ffffff'; for (let i = 0; i < 5; i++) { const a = time * 4 + i * Math.PI * 2 / 5; starPath(ctx, Math.cos(a) * r * 1.3, Math.sin(a) * r * 1.3, R * .12, a); ctx.fill(); } }
+  ctx.restore();
+}
+function drawHUD() {
+  if (!figure) return;
+  // in alto a sinistra: le 3 stelle (si spengono se servono tanti tiri) e i tiri fatti
+  const rating = shots <= figure.par ? 3 : shots <= figure.par * 2 ? 2 : 1;
+  ctx.save();
+  ctx.fillStyle = 'rgba(255,255,255,.72)'; rr(ctx, 14, 14, R * 4.4, R * 1.15, R * .55); ctx.fill();
+  for (let i = 0; i < 3; i++) { ctx.fillStyle = i < rating ? '#ffd34d' : '#e6dff0'; starPath(ctx, 14 + R * (.65 + i * .8), 14 + R * .58, R * .34, 0); ctx.fill(); }
+  ctx.fillStyle = '#6a5a7a'; ctx.font = `bold ${Math.round(R * .5)}px "Comic Sans MS",system-ui,sans-serif`; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+  ctx.fillText('💥 ' + shots, 14 + R * 2.95, 14 + R * .6);
+  // nome della figura all'inizio
+  if (levelT < 3 && !finish) {
+    const a = levelT < 2.4 ? 1 : (3 - levelT) / .6;
+    ctx.globalAlpha = clamp(a, 0, 1); ctx.textAlign = 'center';
+    ctx.font = `bold ${Math.round(R * .8)}px "Comic Sans MS",system-ui,sans-serif`;
+    ctx.lineJoin = 'round'; ctx.strokeStyle = '#fff'; ctx.lineWidth = R * .2;
+    const s = `${cap(figure.name)} ${figure.emoji}`;
+    ctx.strokeText(s, W / 2, H * .1); ctx.fillStyle = '#ff8fb1'; ctx.fillText(s, W / 2, H * .1);
+  }
+  ctx.restore();
+}
+const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
+function drawParts() {
+  for (const q of parts) {
+    ctx.globalAlpha = clamp(q.life / q.max, 0, 1); ctx.fillStyle = q.c;
+    if (q.star) { starPath(ctx, q.x, q.y, q.s, q.life * 3); ctx.fill(); } else { circ(ctx, q.x, q.y, q.s * (q.puff ? 1 : .6)); ctx.fill(); }
+  }
+  ctx.globalAlpha = 1;
+}
+function drawTexts() {
+  for (const t of texts) {
+    const k = t.t < .15 ? easeOutBack(t.t / .15) : 1, a = t.t > t.life - .3 ? (t.life - t.t) / .3 : 1;
+    ctx.save(); ctx.globalAlpha = clamp(a, 0, 1); ctx.translate(t.x, t.y - t.t * 25); ctx.scale(k, k);
+    ctx.font = `bold ${Math.round(t.size)}px "Comic Sans MS","Chalkboard SE",system-ui,sans-serif`;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
+    ctx.strokeStyle = '#fff'; ctx.lineWidth = t.size * .22; ctx.strokeText(t.s, 0, 0);
+    ctx.fillStyle = t.c; ctx.fillText(t.s, 0, 0); ctx.restore();
+  }
+}
+function drawFinish() {
+  if (!finish) return;
+  const k = finish.t < .9 ? 0 : easeOutBack(clamp((finish.t - .9) / .4, 0, 1));
+  if (k <= 0) return;
+  ctx.save(); ctx.translate(W / 2, H * .42); ctx.scale(k, k);
+  ctx.fillStyle = 'rgba(255,255,255,.92)'; rr(ctx, -R * 4.2, -R * 1.9, R * 8.4, R * 3.6, R * .8); ctx.fill();
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.font = `bold ${Math.round(R * .75)}px "Comic Sans MS",system-ui,sans-serif`; ctx.fillStyle = '#ff8fb1';
+  ctx.fillText(`${cap(figure.name)}! ${figure.emoji}`, 0, -R * 1.05);
+  for (let i = 0; i < 3; i++) {
+    const on = i < finish.shown;
+    ctx.fillStyle = on ? '#ffd34d' : '#e6dff0';
+    starPath(ctx, (i - 1) * R * 1.6, R * .45, R * (on ? .7 : .55), on ? Math.sin(time * 3 + i) * .15 : 0); ctx.fill();
+  }
+  ctx.restore();
+}
+
+function draw() {
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  drawTent();
+  if (figure) { drawFlyers(); drawTable(); drawStanding(); }
+  drawBall();
+  drawParts();
+  drawHold();
+  drawCannon();
+  drawTexts();
+  drawHUD();
+  drawFinish();
+}
+
+// =========================================================
+//  INPUT: tieni premuto dove vuoi colpire, lascia per sparare
+// =========================================================
+cv.addEventListener('pointerdown', e => {
+  if (!started) return;
+  e.preventDefault(); initAudio();
+  if (finish) { if (finish.t > 2) { level++; buildLevel(); } return; }
+  if (hold) return;
+  try { cv.setPointerCapture(e.pointerId); } catch (err) {}
+  hold = { id: e.pointerId, x: e.clientX, y: Math.min(e.clientY, H - R * 2.4), t0: time, step: -1 };
+});
+cv.addEventListener('pointermove', e => { if (hold && e.pointerId === hold.id) { hold.x = e.clientX; hold.y = Math.min(e.clientY, H - R * 2.4); } });
+function release(e) {
+  if (!hold || (e && e.pointerId !== hold.id)) return;
+  const p = holdPower(), h = hold; hold = null;
+  if (!ball && !finish) fire(h.x, h.y, p);
+}
+cv.addEventListener('pointerup', release);
+cv.addEventListener('pointercancel', () => { hold = null; });
+window.addEventListener('keydown', e => { // tastiera: spazio = colpo medio al centro della figura
+  if (!started || finish || ball || e.key !== ' ') return;
+  e.preventDefault();
+  const st = cans.filter(c => c.standing); if (!st.length) return;
+  const t = st[Math.floor(st.length / 2)]; fire(t.x, t.y, .5);
+});
+window.addEventListener('resize', layout);
+
+// =========================================================
+//  CICLO
+// =========================================================
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(.05, Math.max(0, (now - last) / 1000)); last = now;
+  try { update(dt); } catch (err) { console.error(err); }
+  try { draw(); } catch (err) { console.error(err); }
+  requestAnimationFrame(frame);
+}
+
+document.getElementById('play').addEventListener('click', () => {
+  initAudio(); started = true;
+  document.getElementById('start').classList.add('hide');
+  goFullscreen(); sfx.fanfare(); levelT = 0;
+});
+const btnMute = document.getElementById('btnMute');
+btnMute.addEventListener('click', () => {
+  muted = !muted; btnMute.textContent = muted ? '🔇' : '🔊';
+  btnMute.setAttribute('aria-label', muted ? "Accendi l'audio" : "Spegni l'audio");
+  if (muted && 'speechSynthesis' in window) speechSynthesis.cancel();
+});
+const btnSpeed = document.getElementById('btnSpeed');
+function showSpeed() { btnSpeed.textContent = SPD().icon; btnSpeed.setAttribute('aria-label', SPD().label + ' (tocca per cambiare)'); btnSpeed.title = SPD().label; }
+btnSpeed.addEventListener('click', () => { speedKey = SPEED_ORDER[(SPEED_ORDER.indexOf(speedKey) + 1) % SPEED_ORDER.length]; try { localStorage.setItem('lolo-speed', speedKey); } catch (e) {} showSpeed(); });
+showSpeed();
+const btnFull = document.getElementById('btnFull');
+const ICON_FULL = '<svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" fill="none" stroke="#5a6aa8" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>';
+const ICON_EXIT = '<svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" fill="none" stroke="#5a6aa8" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></svg>';
+const isFull = () => !!(document.fullscreenElement || document.webkitFullscreenElement);
+function goFullscreen() { const el = document.documentElement, fn = el.requestFullscreen || el.webkitRequestFullscreen; if (!fn) return; try { const r = fn.call(el); if (r && r.catch) r.catch(() => {}); } catch (e) {} }
+function exitFullscreen() { const fn = document.exitFullscreen || document.webkitExitFullscreen; if (!fn) return; try { const r = fn.call(document); if (r && r.catch) r.catch(() => {}); } catch (e) {} }
+function showFull() { const on = isFull(); btnFull.innerHTML = on ? ICON_EXIT : ICON_FULL; btnFull.setAttribute('aria-label', on ? 'Esci dallo schermo intero' : 'Schermo intero'); }
+btnFull.addEventListener('click', () => { if (isFull()) exitFullscreen(); else goFullscreen(); });
+document.addEventListener('fullscreenchange', showFull);
+document.addEventListener('webkitfullscreenchange', showFull);
+if (!(document.documentElement.requestFullscreen || document.documentElement.webkitRequestFullscreen)) btnFull.style.display = 'none';
+showFull();
+
+layout();
+buildLevel();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
