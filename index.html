@@ -257,6 +257,25 @@ const POWER = [
 const powerBand = p => POWER.find(b => p < b.max);
 
 // =========================================================
+//  PALLE SPECIALI: si sbloccano con le stelle (salvate nel browser). La forza funziona uguale
+//  per tutte; cambia solo l'effetto quando colpiscono.
+// =========================================================
+const BALLS = [
+  { key: 'classica', need: 0,  icon: '🎉', name: 'la palla a pois',   word: null,      wc: '#ff8f6b' },
+  { key: 'acqua',    need: 6,  icon: '💧', name: "la palla d'acqua",  word: 'SPLASH!', wc: '#4fa8e8' },
+  { key: 'aria',     need: 12, icon: '💨', name: "la palla d'aria",   word: 'PUFF!',   wc: '#8fa8d8' },
+  { key: 'colore',   need: 18, icon: '🎨', name: 'la palla colorata', word: 'SPLAT!',  wc: '#e86fa8' },
+  { key: 'stelle',   need: 24, icon: '⭐', name: 'la palla di stelle', word: 'ZING!',  wc: '#e0a800' },
+];
+const PAINTS = ['#ff7fa6', '#ffb35a', '#ffe066', '#7fd88f', '#6fb8ff', '#b48cf2'];
+let save = { stars: 0, ball: 'classica' };
+try { const s = JSON.parse(localStorage.getItem('lolo-cannone') || 'null'); if (s && typeof s.stars === 'number') save = Object.assign(save, s); } catch (e) {}
+const saveNow = () => { try { localStorage.setItem('lolo-cannone', JSON.stringify(save)); } catch (e) {} };
+const unlocked = () => BALLS.filter(b => save.stars >= b.need);
+const curBall = () => BALLS.find(b => b.key === save.ball && save.stars >= b.need) || BALLS[0];
+let screenFx = [];   // cose che arrivano "sullo schermo": gocce, schizzi di colore
+
+// =========================================================
 //  GEOMETRIA: un tendone del circo visto da davanti, con il punto di fuga in alto.
 //  Il piano z = 0 è quello del tavolo con la figura; più z cresce, più le cose vanno "in fondo".
 // =========================================================
@@ -351,7 +370,7 @@ function fire(tx, ty, p) {
   }
   if (target && best > SPD().snap) target = null;
   const ex = target ? target.x : tx, ey = target ? target.y : ty;
-  ball = { sx: m.x, sy: m.y, ex, ey, t: 0, dur: .32 + (1 - p) * .12, p, band, target, col: pick(CONFETTI), col2: pick(CONFETTI) };
+  ball = { sx: m.x, sy: m.y, ex, ey, t: 0, dur: .32 + (1 - p) * .12, p, band, target, col: pick(CONFETTI), col2: pick(CONFETTI), kind: curBall().key };
   recoil = 1; puff = 1;
   sfx.boom(p);
   for (let i = 0; i < 18; i++) { const a = -Math.PI / 2 + rand(-.9, .9), v = rand(150, 420); parts.push({ x: m.x, y: m.y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: rand(.5, 1), max: 1, c: pick(CONFETTI), s: R * rand(.08, .16), star: Math.random() < .5, g: 500 }); }
@@ -370,8 +389,22 @@ function impact() {
     const d = Math.hypot(cn.r - hit.r, cn.c - hit.c) / GRID_K;
     if (d <= band.radius) knocked.push({ cn, d });
   }
+  const kind = b.kind || 'classica';
+  if (kind === 'colore') { // la vernice colora la lattina colpita e quelle intorno (anche quelle che restano in piedi)
+    const pc = pick(PAINTS);
+    for (const cn of cans) if (cn.standing && Math.hypot(cn.r - hit.r, cn.c - hit.c) / GRID_K <= band.radius + 1.6) cn.col = [pc, cn.col[1]];
+    hit.col = [pc, hit.col[1]];
+  }
+  const f0 = flyers.length;
   for (const { cn, d } of knocked) knock(cn, hit, band, d, b.p);
-  addText(band.word, hit.x, hit.y - S * 1.2, band.wc, R * (band.key === 'medio' ? 1.1 : .9), 1.1);
+  for (let i = f0; i < flyers.length; i++) { // effetto della palla sulle cose che volano
+    const f = flyers[i];
+    if (kind === 'aria') { f.vx *= 1.9; f.vr *= 1.5; f.vy *= 1.1; }
+    if (kind === 'stelle') f.sparkle = 2.2;
+    if (kind === 'acqua') f.drip = 1.6;
+  }
+  if (kind === 'classica') addText(band.word, hit.x, hit.y - S * 1.2, band.wc, R * (band.key === 'medio' ? 1.1 : .9), 1.1); // le palle speciali hanno la loro parola
+  ballEffect(kind, hit.x, hit.y);
   for (let i = 0; i < 16; i++) { const a = rand(0, Math.PI * 2), v = rand(120, 380); parts.push({ x: hit.x, y: hit.y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: rand(.5, .9), max: .9, c: pick(CONFETTI), s: R * rand(.08, .15), star: true, g: 400 }); }
   if (band.key === 'forte') flyers.push({ ball: true, x: hit.x, y: hit.y, z: .1, vx: rand(-.05, .05) * W, vy: -H * .1, vz: 4, vr: 0, rot: 0, col: b.col, col2: b.col2, rest: 0, alpha: 1 }); // buca e va avanti
   ball = null;
@@ -379,6 +412,39 @@ function impact() {
   const fell = knocked.length;
   if (fell >= 10) setTimeout(() => speak('Wow!'), 250);
 }
+// l'effetto speciale di ogni palla (come le pozzanghere delle macchinine)
+function ballEffect(kind, x, y) {
+  const B = BALLS.find(b => b.key === kind) || BALLS[0];
+  if (kind === 'classica') return;
+  addText(B.word, x, y - S * 1.6, B.wc, R * 1.15, 1.4);
+  if (kind === 'acqua') {
+    sfxBall.splash();
+    for (let i = 0; i < 46; i++) { const a = -Math.PI / 2 + rand(-1.2, 1.2), v = rand(250, 650); parts.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: rand(.8, 1.3), max: 1.3, c: pick(['#9fd3ff', '#ffffff', '#7fc8ff', '#c6ecff']), s: R * rand(.1, .22), g: 900 }); }
+    for (let i = 0; i < 9; i++) screenFx.push({ k: 'drop', x: rand(.08, .92) * W, y: rand(.1, .7) * H, r: R * rand(.3, .6), vy: rand(10, 30), t: 0, life: rand(2, 3) });
+  } else if (kind === 'aria') {
+    sfxBall.puff();
+    for (let i = 0; i < 22; i++) { const a = rand(0, Math.PI * 2), v = rand(80, 260); parts.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v * .6, life: rand(.7, 1.2), max: 1.2, c: 'rgba(255,255,255,.9)', s: R * rand(.3, .6), puff: true, g: -60 }); }
+    for (let i = 0; i < 3; i++) screenFx.push({ k: 'swirl', x, y, r: R * (1 + i * .6), t: -i * .12, life: 1.1 });
+    for (const cn of cans) if (cn.standing) cn.wob = Math.max(cn.wob, .8); // la folata fa tremare tutta la figura
+  } else if (kind === 'colore') {
+    sfxBall.splat();
+    const cs = PAINTS;
+    for (let i = 0; i < 30; i++) { const a = rand(0, Math.PI * 2), v = rand(150, 500); parts.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: rand(.7, 1.1), max: 1.1, c: pick(cs), s: R * rand(.12, .26), g: 700 }); }
+    for (let i = 0; i < 6; i++) screenFx.push({ k: 'paint', x: rand(.1, .9) * W, y: rand(.1, .7) * H, r: R * rand(.45, .85), c: pick(cs), ph: rand(0, 6), t: 0, life: rand(2.2, 3.2) });
+  } else if (kind === 'stelle') {
+    sfxBall.zing();
+    for (let i = 0; i < 40; i++) { const a = rand(0, Math.PI * 2), v = rand(150, 520); parts.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: rand(.8, 1.4), max: 1.4, c: pick(['#ffd34d', '#ffffff', '#ffe58a', '#ffb3d9']), s: R * rand(.12, .24), star: true, g: 200 }); }
+    for (let i = 0; i < 8; i++) screenFx.push({ k: 'sparkle', x: rand(.08, .92) * W, y: rand(.1, .7) * H, r: R * rand(.25, .45), ph: rand(0, 6), t: 0, life: rand(1.5, 2.4) });
+  }
+}
+const sfxBall = {
+  splash() { noise(.7, 3000, 400, .26, 'lowpass'); tone(260, 90, .3, 'sine', .3); for (let i = 0; i < 5; i++) tone(500 + i * 140, 950 + i * 140, .08, 'sine', .08, .08 + i * .08); },
+  puff() { noise(.6, 900, 200, .28, 'lowpass'); noise(.5, 3000, 800, .1, 'bandpass', .1); tone(330, 160, .25, 'sine', .12); },
+  splat() { noise(.25, 800, 200, .3, 'lowpass'); tone(170, 80, .25, 'sine', .3); for (let i = 0; i < 3; i++) tone(500 + i * 120, 300, .08, 'sine', .08, .15 + i * .1); },
+  zing() { [1319, 1760, 2093, 2637, 3136].forEach((f, i) => tone(f, f * 1.02, .16, 'sine', .08, i * .06)); noise(.3, 6000, 3000, .05, 'highpass'); },
+  unlock() { [523, 659, 784, 1047, 1319, 1568].forEach((f, i) => tone(f, f, .25, 'triangle', .14, i * .09)); },
+  pick() { tone(880, 1320, .1, 'sine', .12); },
+};
 // una lattina colpita parte verso il fondo e di lato (mai verso di noi)
 function knock(cn, from, band, d, p) {
   if (!cn.standing) return;
@@ -464,6 +530,14 @@ function update(dt) {
   if (ball) { ball.t += dt / ball.dur; if (ball.t >= 1) impact(); }
   for (const cn of cans) cn.wob = Math.max(0, cn.wob - dt * 2.5);
   updateFlyers(dt);
+  // scie delle palle speciali: stelline o goccioline dietro alle cose che volano
+  for (const f of flyers) {
+    if (f.delay > 0 || f.rest > 0) continue;
+    if (f.sparkle > 0) { f.sparkle -= dt; if (Math.random() < .5) { const p = project(f.x, f.y, f.z); parts.push({ x: p.x, y: p.y, vx: rand(-20, 20), vy: rand(-20, 20), life: .5, max: .5, c: pick(['#ffd34d', '#ffffff', '#ffb3d9']), s: S * .22 * p.k, star: true, g: 0 }); } }
+    if (f.drip > 0) { f.drip -= dt; if (Math.random() < .35) { const p = project(f.x, f.y, f.z); parts.push({ x: p.x, y: p.y, vx: rand(-15, 15), vy: 0, life: .6, max: .6, c: '#9fd3ff', s: S * .16 * p.k, g: 600 }); } }
+  }
+  for (const d of screenFx) { d.t += dt; if (d.vy) { d.y += d.vy * dt; d.vy += 14 * dt; } }
+  screenFx = screenFx.filter(d => d.t < d.life);
   for (const q of parts) { q.vy += q.g * dt; q.x += q.vx * dt; q.y += q.vy * dt; q.life -= dt; }
   parts = parts.filter(q => q.life > 0);
   for (const t of texts) t.t += dt;
@@ -472,14 +546,21 @@ function update(dt) {
   if (!finish && figure && started && !cans.some(c => c.standing) && !ball) {
     const rating = shots <= figure.par ? 3 : shots <= figure.par * 2 ? 2 : 1;
     finish = { t: 0, rating, shown: 0 };
+    // le stelle si sommano: quando si arriva a una soglia, palla nuova! (e diventa subito quella in uso)
+    const before = unlocked().length;
+    save.stars += rating;
+    const fresh = unlocked().slice(before);
+    if (fresh.length) { const nb = fresh[fresh.length - 1]; save.ball = nb.key; finish.newBall = nb; }
+    saveNow();
     setTimeout(() => { sfx.fanfare(); speak(rating === 3 ? 'Bravissimo Lolo!' : 'Bravo Lolo!'); }, 700);
+    if (finish.newBall) setTimeout(() => { sfxBall.unlock(); speak('Wow!'); }, 2300);
   }
   if (finish) {
     finish.t += dt;
     const n = Math.floor((finish.t - .9) / .35) + 1;
     if (finish.t > .9 && finish.shown < Math.min(finish.rating, n)) { sfx.star(finish.shown); finish.shown++; }
     if (Math.random() < .4) parts.push({ x: rand(0, W), y: -10, vx: rand(-30, 30), vy: rand(80, 160), life: 3, max: 3, c: pick(CONFETTI), s: R * rand(.1, .18), star: Math.random() < .5, g: 30 });
-    if (finish.t > 5) { level++; buildLevel(); }
+    if (finish.t > (finish.newBall ? 6.5 : 5)) { level++; buildLevel(); }
   }
 }
 // forza = quanto si tiene premuto (non quanto si preme)
@@ -679,12 +760,94 @@ function drawBallShape(r, a, b) {
   ctx.fillStyle = '#ffffff'; for (const [x, y] of [[-.35, -.35], [.3, .25], [-.1, .45]]) { circ(ctx, x * r, y * r, r * .12); ctx.fill(); }
   ctx.fillStyle = 'rgba(255,255,255,.6)'; ell(ctx, -r * .35, -r * .45, r * .25, r * .14, -.5); ctx.fill();
 }
+// l'aspetto di ogni palla (in volo, nella fila di scelta e sul cartellino)
+function drawKindBall(kind, r, rot, colA, colB) {
+  ctx.save(); ctx.rotate(rot || 0);
+  if (kind === 'acqua') {
+    const g = ctx.createRadialGradient(-r * .3, -r * .3, r * .1, 0, 0, r);
+    g.addColorStop(0, '#e6f6ff'); g.addColorStop(.6, '#8fd0ff'); g.addColorStop(1, '#5fb0ee');
+    ctx.fillStyle = g; circ(ctx, 0, 0, r); ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,.8)'; ctx.lineWidth = r * .08; ctx.beginPath(); ctx.arc(0, 0, r * .62, Math.PI * .1, Math.PI * .6); ctx.stroke();
+    ctx.fillStyle = '#ffffff'; ell(ctx, -r * .35, -r * .42, r * .22, r * .12, -.5); ctx.fill();
+  } else if (kind === 'aria') {
+    ctx.fillStyle = 'rgba(255,255,255,.92)'; circ(ctx, 0, 0, r); ctx.fill();
+    ctx.strokeStyle = '#a9c4ee'; ctx.lineWidth = r * .1; ctx.lineCap = 'round';
+    for (let i = 0; i < 3; i++) { ctx.beginPath(); ctx.arc(0, 0, r * (.28 + i * .22), i * 2.1, i * 2.1 + 3.6); ctx.stroke(); }
+  } else if (kind === 'colore') {
+    ctx.fillStyle = '#ffffff'; circ(ctx, 0, 0, r); ctx.fill();
+    ctx.save(); circ(ctx, 0, 0, r); ctx.clip();
+    PAINTS.forEach((c, i) => { ctx.fillStyle = c; const a = i * Math.PI / 3; circ(ctx, Math.cos(a) * r * .55, Math.sin(a) * r * .55, r * .45); ctx.fill(); });
+    ctx.restore();
+    ctx.fillStyle = 'rgba(255,255,255,.55)'; ell(ctx, -r * .35, -r * .42, r * .22, r * .12, -.5); ctx.fill();
+  } else if (kind === 'stelle') {
+    const g = ctx.createRadialGradient(-r * .3, -r * .3, r * .1, 0, 0, r);
+    g.addColorStop(0, '#fff6c2'); g.addColorStop(1, '#ffc93a');
+    ctx.fillStyle = g; circ(ctx, 0, 0, r); ctx.fill();
+    ctx.fillStyle = '#ffffff'; starPath(ctx, 0, 0, r * .55, 0); ctx.fill();
+    ctx.fillStyle = '#ffe066'; starPath(ctx, 0, 0, r * .3, 0); ctx.fill();
+  } else drawBallShape(r, colA || '#ff8fb1', colB || '#ffd34d');
+  ctx.restore();
+}
 function drawBall() {
   if (!ball) return;
   const t = clamp(ball.t, 0, 1), e = 1 - Math.pow(1 - t, 2);
   const x = ball.sx + (ball.ex - ball.sx) * e, y = ball.sy + (ball.ey - ball.sy) * e - Math.sin(t * Math.PI) * H * .06;
   const r = R * .75 * (1 - e) + S * .42 * e;
-  ctx.save(); ctx.translate(x, y); ctx.rotate(time * 12); drawBallShape(r, ball.col, ball.col2); ctx.restore();
+  ctx.save(); ctx.translate(x, y); drawKindBall(ball.kind, r, time * 12, ball.col, ball.col2); ctx.restore();
+}
+// la fila delle palle sbloccate, in basso a sinistra accanto al cannone
+function pickerSlots() {
+  const list = unlocked(), r = R * .5, gap = R * 1.2;
+  return list.map((b, i) => ({ b, x: R * .9 + i * gap, y: H - R * .85, r }));
+}
+function drawPicker() {
+  const slots = pickerSlots();
+  if (slots.length < 2) return; // con la sola palla classica non serve scegliere
+  const cur = curBall().key;
+  ctx.save();
+  ctx.fillStyle = 'rgba(255,255,255,.6)';
+  rr(ctx, slots[0].x - R * .75, slots[0].y - R * .75, (slots.length - 1) * R * 1.2 + R * 1.5, R * 1.5, R * .75); ctx.fill();
+  for (const s of slots) {
+    const on = s.b.key === cur, k = on ? 1.25 + Math.sin(time * 4) * .05 : .9;
+    ctx.save(); ctx.translate(s.x, s.y);
+    if (on) { ctx.fillStyle = 'rgba(255,230,120,.55)'; circ(ctx, 0, 0, s.r * 1.7); ctx.fill(); }
+    drawKindBall(s.b.key, s.r * k, on ? time * 1.5 : 0);
+    ctx.restore();
+  }
+  ctx.restore();
+}
+function pickerHit(x, y) {
+  const slots = pickerSlots(); if (slots.length < 2) return null;
+  for (const s of slots) if (Math.hypot(x - s.x, y - s.y) < s.r * 1.5) return s.b;
+  return null;
+}
+// cose "sullo schermo": gocce che colano, schizzi di vernice, vortici d'aria, stelline
+function drawScreenFx() {
+  for (const d of screenFx) {
+    const a = clamp(Math.min(d.t * 6, (d.life - d.t) / .6), 0, 1);
+    ctx.save(); ctx.globalAlpha = a;
+    if (d.k === 'drop') {
+      const g = ctx.createRadialGradient(d.x - d.r * .3, d.y - d.r * .3, d.r * .1, d.x, d.y, d.r);
+      g.addColorStop(0, 'rgba(255,255,255,.9)'); g.addColorStop(.5, 'rgba(190,230,255,.45)'); g.addColorStop(1, 'rgba(140,200,240,.25)');
+      ctx.fillStyle = g; ell(ctx, d.x, d.y, d.r * .85, d.r); ctx.fill();
+      ctx.strokeStyle = 'rgba(255,255,255,.7)'; ctx.lineWidth = 2; ctx.stroke();
+      ctx.fillStyle = 'rgba(190,230,255,.35)'; ctx.fillRect(d.x - d.r * .12, d.y - d.r * 2.2, d.r * .24, d.r * 1.6);
+    } else if (d.k === 'paint') {
+      ctx.globalAlpha = a * .85; ctx.fillStyle = d.c; ctx.beginPath();
+      for (let k = 0; k <= 12; k++) { const ang = k / 12 * Math.PI * 2, rad = d.r * (k % 2 ? .8 : .95 + .15 * Math.sin(d.ph + k)); const px = d.x + Math.cos(ang) * rad, py = d.y + Math.sin(ang) * rad * .85; k ? ctx.lineTo(px, py) : ctx.moveTo(px, py); }
+      ctx.closePath(); ctx.fill();
+      for (let k = 0; k < 5; k++) { const ang = d.ph + k * 1.3; circ(ctx, d.x + Math.cos(ang) * d.r * 1.35, d.y + Math.sin(ang) * d.r * 1.2, d.r * (.1 + (k % 2) * .06)); ctx.fill(); }
+      rr(ctx, d.x - d.r * .2, d.y + d.r * .4, d.r * .4, d.r * .3 + Math.min(d.r, d.t * d.r * .4), d.r * .2); ctx.fill(); // colatura
+      ctx.fillStyle = 'rgba(255,255,255,.35)'; ell(ctx, d.x - d.r * .3, d.y - d.r * .3, d.r * .25, d.r * .12, -.4); ctx.fill();
+    } else if (d.k === 'swirl') {
+      if (d.t > 0) { const k = d.t / d.life; ctx.strokeStyle = 'rgba(255,255,255,.9)'; ctx.lineWidth = R * .12 * (1 - k); ctx.lineCap = 'round'; ctx.beginPath(); ctx.arc(d.x, d.y, d.r * (1 + k * 2.5), k * 4, k * 4 + 4.2); ctx.stroke(); }
+    } else if (d.k === 'sparkle') {
+      ctx.globalAlpha = a * (.6 + .4 * Math.sin(d.t * 9 + d.ph)); ctx.fillStyle = '#ffd34d';
+      starPath(ctx, d.x, d.y, d.r * (.8 + .2 * Math.sin(d.t * 6 + d.ph)), d.t); ctx.fill();
+      ctx.fillStyle = '#ffffff'; circ(ctx, d.x, d.y, d.r * .18); ctx.fill();
+    }
+    ctx.restore();
+  }
 }
 
 // il cannone del circo, come se fosse nelle nostre mani (visto da dietro, punta dritto davanti)
@@ -788,6 +951,20 @@ function drawFinish() {
     ctx.fillStyle = on ? '#ffd34d' : '#e6dff0';
     starPath(ctx, (i - 1) * R * 1.6, R * .45, R * (on ? .7 : .55), on ? Math.sin(time * 3 + i) * .15 : 0); ctx.fill();
   }
+  ctx.font = `bold ${Math.round(R * .42)}px "Comic Sans MS",system-ui,sans-serif`; ctx.fillStyle = '#9a8aa8';
+  ctx.fillText(`⭐ ${save.stars}`, 0, R * 1.45);
+  // palla nuova sbloccata: compare sotto il cartellino
+  if (finish.newBall && finish.t > 2.3) {
+    const nb = finish.newBall, q = easeOutBack(clamp((finish.t - 2.3) / .45, 0, 1));
+    ctx.save(); ctx.translate(0, R * 3.2); ctx.scale(q, q);
+    ctx.fillStyle = 'rgba(255,255,255,.95)'; rr(ctx, -R * 4.2, -R * 1.05, R * 8.4, R * 2.1, R * .9); ctx.fill();
+    ctx.save(); ctx.translate(-R * 3, 0); ctx.fillStyle = 'rgba(255,230,120,.6)'; circ(ctx, 0, 0, R * .85); ctx.fill(); drawKindBall(nb.key, R * .6, time * 2); ctx.restore();
+    ctx.fillStyle = nb.wc; ctx.font = `bold ${Math.round(R * .55)}px "Comic Sans MS",system-ui,sans-serif`;
+    ctx.fillText(`Palla nuova! ${nb.icon}`, R * .6, -R * .25);
+    ctx.fillStyle = '#6a5a7a'; ctx.font = `bold ${Math.round(R * .4)}px "Comic Sans MS",system-ui,sans-serif`;
+    ctx.fillText(cap(nb.name), R * .6, R * .45);
+    ctx.restore();
+  }
   ctx.restore();
 }
 
@@ -799,6 +976,8 @@ function draw() {
   drawParts();
   drawHold();
   drawCannon();
+  drawPicker();
+  drawScreenFx();
   drawTexts();
   drawHUD();
   drawFinish();
@@ -810,6 +989,8 @@ function draw() {
 cv.addEventListener('pointerdown', e => {
   if (!started) return;
   e.preventDefault(); initAudio();
+  const pb = pickerHit(e.clientX, e.clientY); // toccare una palla la sceglie (e non spara)
+  if (pb) { if (pb.key !== save.ball) { save.ball = pb.key; saveNow(); sfxBall.pick(); addText(cap(pb.name) + ' ' + pb.icon, W / 2, H * .24, pb.wc, R * .6, 1.3); } return; }
   if (finish) { if (finish.t > 2) { level++; buildLevel(); } return; }
   if (hold) return;
   try { cv.setPointerCapture(e.pointerId); } catch (err) {}
